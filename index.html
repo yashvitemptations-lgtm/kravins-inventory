@@ -220,14 +220,27 @@ async function rawGet(payload) {
     return j;
   } finally { clearTimeout(t); }
 }
+async function rawPost(payload) {
+  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 40000);
+  try {
+    const res = await fetch(API_URL, { method: 'POST', redirect: 'follow', signal: ctrl.signal, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(payload) });
+    const txt = await res.text(); let j;
+    try { j = JSON.parse(txt); } catch (e) { throw new Error('Server returned an unexpected reply to POST'); }
+    return j;
+  } finally { clearTimeout(t); }
+}
 async function api(payload) {
   setConn('sync');
   try {
     const full = b64(payload); let j;
-    if (full.length < 2500) j = await rawGet(payload);
+    if (full.length < 1500) j = await rawGet(payload);                       // small: simple GET
     else {
-      const sid = Date.now().toString(36) + Math.random().toString(36).slice(2, 6), SZ = 2500, n = Math.ceil(full.length / SZ);
-      for (let i = 0; i < n; i++) { j = await rawGet({ action: 'part', sid, i, n, d: full.substr(i * SZ, SZ) }); if (j.ok === false) break; }
+      try { j = await rawPost(payload); }                                      // big: POST (no URL-length limit)
+      catch (pe) {                                                             // fallback: many tiny GET parts
+        console.warn('POST failed, using parts:', pe.message);
+        const sid = Date.now().toString(36) + Math.random().toString(36).slice(2, 6), SZ = 800, n = Math.ceil(full.length / SZ);
+        for (let i = 0; i < n; i++) { j = await rawGet({ action: 'part', sid, i, n, d: full.substr(i * SZ, SZ) }); if (j.ok === false) break; }
+      }
     }
     if (j.ok === false && !j.conflict) throw new Error(j.error || 'Server error');
     setConn('ok'); return j;
@@ -273,7 +286,7 @@ async function loadAll(silent) {
   V = (r.vouchers || []); _L = null;
   const cfg = await unpackCfg(r.config);
   if (cfg && cfg.items) { S = cfg; S._ver = r.ver; }
-  else { S = defaultConfig(); S._ver = r.ver || 0; setTimeout(() => saveConfig().then(() => toast('✅ Settings saved to your Sheet'), e => { console.warn('seed save', e); toast('Could not save settings to the Sheet: ' + e.message, 'err'); }), 0); }   // runs in the background — never blocks login
+  else { S = defaultConfig(); S._ver = r.ver || 0; }   // built-in defaults; saved to the Sheet the first time an admin edits a master
   ensureDefaults();
   const el = $('last-sync'); if (el) el.textContent = 'Last sync: ' + new Date().toLocaleTimeString('en-IN');
 }
