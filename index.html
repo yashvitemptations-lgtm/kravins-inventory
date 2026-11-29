@@ -212,7 +212,7 @@ function setConn(s) {
 const b64 = o => btoa(unescape(encodeURIComponent(typeof o === 'string' ? o : JSON.stringify(o))));
 async function rawGet(payload) {
   const url = API_URL + '?p=' + encodeURIComponent(b64(payload));
-  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 30000);
+  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 90000);
   try {
     const res = await fetch(url, { redirect: 'follow', signal: ctrl.signal });
     const txt = await res.text(); let j;
@@ -261,7 +261,9 @@ async function ungzB64(b) {
 }
 async function packCfg() { const json = JSON.stringify(cfgData()); if (typeof CompressionStream === 'undefined') return cfgData(); return { gz: await gzB64(json) }; }
 async function unpackCfg(c) { if (c && c.gz) return JSON.parse(await ungzB64(c.gz)); return c; }
-async function saveConfig() {
+let _cfgChain = Promise.resolve();
+function saveConfig() { const p = _cfgChain.then(doSaveConfig); _cfgChain = p.catch(() => { }); return p; }
+async function doSaveConfig() {
   const r = await api({ action: 'saveConfig', ver: S._ver, data: await packCfg(), by: AUTH.name });
   if (r.conflict) { S = Object.assign(await unpackCfg(r.config) || S, { _ver: r.ver }); _L = null; throw new Error(r.error); }
   S._ver = r.ver;
@@ -271,7 +273,7 @@ async function loadAll(silent) {
   V = (r.vouchers || []); _L = null;
   const cfg = await unpackCfg(r.config);
   if (cfg && cfg.items) { S = cfg; S._ver = r.ver; }
-  else { S = defaultConfig(); S._ver = r.ver || 0; try { await saveConfig(); } catch (e) { console.warn('seed save', e); toast('Could not save settings to the Sheet: ' + e.message, 'err'); } }
+  else { S = defaultConfig(); S._ver = r.ver || 0; setTimeout(() => saveConfig().then(() => toast('✅ Settings saved to your Sheet'), e => { console.warn('seed save', e); toast('Could not save settings to the Sheet: ' + e.message, 'err'); }), 0); }   // runs in the background — never blocks login
   ensureDefaults();
   const el = $('last-sync'); if (el) el.textContent = 'Last sync: ' + new Date().toLocaleTimeString('en-IN');
 }
