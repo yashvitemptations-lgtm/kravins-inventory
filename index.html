@@ -224,9 +224,9 @@ async function api(payload) {
   setConn('sync');
   try {
     const full = b64(payload); let j;
-    if (full.length < 3500) j = await rawGet(payload);
+    if (full.length < 2500) j = await rawGet(payload);
     else {
-      const sid = Date.now().toString(36) + Math.random().toString(36).slice(2, 6), SZ = 3500, n = Math.ceil(full.length / SZ);
+      const sid = Date.now().toString(36) + Math.random().toString(36).slice(2, 6), SZ = 2500, n = Math.ceil(full.length / SZ);
       for (let i = 0; i < n; i++) { j = await rawGet({ action: 'part', sid, i, n, d: full.substr(i * SZ, SZ) }); if (j.ok === false) break; }
     }
     if (j.ok === false && !j.conflict) throw new Error(j.error || 'Server error');
@@ -249,16 +249,29 @@ function defaultConfig() {
   return c;
 }
 function cfgData() { const c = Object.assign({}, S); delete c._ver; return c; }
+async function gzB64(str) {
+  const cs = new CompressionStream('gzip'), w = cs.writable.getWriter(); w.write(new TextEncoder().encode(str)); w.close();
+  const u = new Uint8Array(await new Response(cs.readable).arrayBuffer()); let bin = '';
+  for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+async function ungzB64(b) {
+  const u = Uint8Array.from(atob(b), c => c.charCodeAt(0)), ds = new DecompressionStream('gzip'), w = ds.writable.getWriter(); w.write(u); w.close();
+  return await new Response(ds.readable).text();
+}
+async function packCfg() { const json = JSON.stringify(cfgData()); if (typeof CompressionStream === 'undefined') return cfgData(); return { gz: await gzB64(json) }; }
+async function unpackCfg(c) { if (c && c.gz) return JSON.parse(await ungzB64(c.gz)); return c; }
 async function saveConfig() {
-  const r = await api({ action: 'saveConfig', ver: S._ver, data: cfgData(), by: AUTH.name });
-  if (r.conflict) { S = Object.assign(r.config || S, { _ver: r.ver }); _L = null; throw new Error(r.error); }
+  const r = await api({ action: 'saveConfig', ver: S._ver, data: await packCfg(), by: AUTH.name });
+  if (r.conflict) { S = Object.assign(await unpackCfg(r.config) || S, { _ver: r.ver }); _L = null; throw new Error(r.error); }
   S._ver = r.ver;
 }
 async function loadAll(silent) {
   const r = await api({ action: 'load' });
   V = (r.vouchers || []); _L = null;
-  if (r.config && r.config.items) { S = r.config; S._ver = r.ver; }
-  else { S = defaultConfig(); S._ver = r.ver || 0; try { await saveConfig(); } catch (e) { console.warn('seed save', e); } }
+  const cfg = await unpackCfg(r.config);
+  if (cfg && cfg.items) { S = cfg; S._ver = r.ver; }
+  else { S = defaultConfig(); S._ver = r.ver || 0; try { await saveConfig(); } catch (e) { console.warn('seed save', e); toast('Could not save settings to the Sheet: ' + e.message, 'err'); } }
   ensureDefaults();
   const el = $('last-sync'); if (el) el.textContent = 'Last sync: ' + new Date().toLocaleTimeString('en-IN');
 }
