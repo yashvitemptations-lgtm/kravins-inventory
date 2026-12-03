@@ -166,6 +166,7 @@ let F = {};            // current open form state
 const AUTH = { role: null, get isAdmin() { return this.role === 'admin'; }, get name() { return this.role === 'admin' ? 'Admin' : 'User'; } };
 let _role = 'admin', _busy = false, _ready = null, _L = null;
 const VOID_WINDOW_MS = 30 * 60 * 1000;
+let ASON = null;        // when set, the ledger is built only from vouchers dated on / before this day (stock 'as on' a date)
 let EDIT = null;        // voucher currently being edited (excluded from the ledger while its form is open)
 
 /* ---------- utils ---------- */
@@ -322,7 +323,7 @@ function L() {
         const k = bp + '|' + bc.slice(-4); seq[k] = Math.max(seq[k] || 0, seqDec(bc.slice(bp.length, -4)));
       }
     }
-    if (v.status === 'void' || v === EDIT) continue;
+    if (v.status === 'void' || v === EDIT || (ASON && (v.date || '') > ASON)) continue;
     for (const l of v.lines) {
       const bt = items[l.item] || (items[l.item] = {});
       const code = l.batch || '—';
@@ -386,7 +387,35 @@ function nb(item, date, used) {
   if (EDIT) { const mm = mmyy(date), l = EDIT.lines.find(x => x.d === 'in' && x.item === item && (x.batch || '').endsWith(mm) && !used['@' + x.batch]); if (l) { used['@' + l.batch] = 1; return l.batch; } }
   return newBatch(item, date, used);
 }
+/* ---------- duplicate-entry guard ---------- */
+function sigOf(v) { const g = {}; v.lines.forEach(l => { const k = l.d + ':' + l.item; g[k] = r3((g[k] || 0) + l.qty); }); return v.type + '|' + v.date + '|' + Object.keys(g).sort().map(k => k + '=' + g[k]).join(','); }
+function dupFind(v) {
+  const out = [], s = sigOf(v), m = v.meta || {}, low = x => String(x || '').trim().toLowerCase();
+  for (const o of V) {
+    if (o.status === 'void' || o === EDIT || o.type !== v.type) continue; const om = o.meta || {}; let why = '';
+    if (sigOf(o) === s) why = 'Same date, same items and same quantities';
+    else if (v.type === 'PUR' && low(m.invNo) && low(m.invNo) === low(om.invNo) && low(m.supplier) === low(om.supplier)) why = 'Same supplier and the same supplier invoice no. (' + m.invNo + ')';
+    else if (v.type === 'DSP' && low(m.invNo) && low(m.invNo) === low(om.invNo)) why = 'Invoice no. ' + m.invNo + ' is already used';
+    else if (STAGE_TYPES.includes(v.type) && om.out === m.out && +om.qty === +m.qty && o.date === v.date) why = 'Same date, same output item and same quantity';
+    if (why) out.push({ o, why });
+  }
+  return out;
+}
+/* pop-up: resolves true = save anyway, false = cancel */
+function dupDialog(title, intro, rowsHtml, yes) {
+  return new Promise(res => {
+    const o = openModal('<div class="modal-title">⚠ ' + title + '</div><div class="alert alert-warning" style="margin:8px 0">' + intro + '</div>' + rowsHtml +
+      '<div class="modal-actions"><button class="btn btn-ghost" id="dup-no">✕ Cancel — do not save</button><button class="btn btn-danger" id="dup-yes">' + (yes || 'Save anyway') + '</button></div>', '');
+    const done = r => { o.remove(); res(r); }; o.querySelector('#dup-no').onclick = () => done(false); o.querySelector('#dup-yes').onclick = () => done(true);
+  });
+}
+async function confirmDup(list) {
+  const rows = list.slice(0, 4).map(x => { const o = x.o; return '<div class="bom-box" style="margin:6px 0"><div class="bom-row"><span><b>' + esc(o.no || '') + '</b> · ' + (VT[o.type] ? esc(VT[o.type].n) : esc(o.type)) + ' · ' + fdate(o.date) + '</span><b>' + esc(o.by || '') + ' · ' + ftime(o.ts) + '</b></div><div class="mu" style="font-size:12px">' + esc(x.why) + '</div></div>'; }).join('');
+  return dupDialog('Possible duplicate entry', 'An entry like this has <b>already been saved</b>. Please check before saving again — a duplicate doubles the stock effect.', rows, 'Yes, save as a new entry');
+}
 async function commitVoucher(v) {
+  v.date = v.date || today();
+  const dups = dupFind(v); if (dups.length && !(await confirmDup(dups))) throw new Error('Not saved — cancelled as a possible duplicate');
   if (S._dirty) { await saveConfig(); }
   if (EDIT) {   // ---- edit in place: same id / number / entry time ----
     const old = EDIT; if (!canVoid(old)) { endEdit(); throw new Error('The edit window (30 min) is over — ask the admin'); }
@@ -804,8 +833,30 @@ function vtable(list, title, compact) {
   const rows = list.map(v => '<tr class="clk' + (v.status === 'void' ? ' disc' : '') + '" onclick="viewVoucher(\'' + v.id + '\')"><td>' + fdate(v.date) + '</td><td><b>' + esc(v.no || '') + '</b></td><td>' + (VT[v.type] ? VT[v.type].ic + ' ' + VT[v.type].n : v.type) + '</td><td>' + vsum(v) + '</td>' + (compact ? '' : '<td>' + esc(v.by || '') + '</td>') + '<td>' + (v.status === 'void' ? '<span class="badge badge-out">Void</span>' : '<span class="badge badge-ok">OK</span>') + '</td></tr>').join('');
   return '<div class="tbl-wrap"><div class="tbl-head"><div class="tbl-title">' + title + '</div><div class="mu">click a row to open the whole voucher</div></div><div style="overflow-x:auto"><table><thead><tr><th>Date</th><th>Voucher</th><th>Type</th><th>Details</th>' + (compact ? '' : '<th>By</th>') + '<th>Status</th></tr></thead><tbody>' + (rows || '<tr><td class="empty" colspan="6">No vouchers</td></tr>') + '</tbody></table></div></div>';
 }
-function periodSel(id, val, fn) { return '<select class="fs" style="width:auto" id="' + id + '" onchange="' + fn + '">' + [['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['365', 'Last 365 days'], ['all', 'All time']].map(o => '<option value="' + o[0] + '"' + (String(val) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>'; }
-function inPer(d, per) { if (per === 'all' || !per) return true; const lim = new Date(); lim.setDate(lim.getDate() - (+per)); return d >= lim.toISOString().slice(0, 10); }
+/* period selector: quick periods + custom from / to dates.  fn = JS expression that uses this.value (the chosen period code) */
+const PER_OPTS = [['td', 'Today'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['tm', 'This month'], ['lm', 'Last month'], ['90', 'Last 90 days'], ['fy', 'This financial year (Apr–Mar)'], ['365', 'Last 365 days'], ['all', 'All time'], ['custom', 'Custom date range…']];
+function periodSel(id, val, fn) {
+  val = String(val); const cu = val.startsWith('c:'), p = cu ? val.split(':') : [];
+  return '<span class="persel" data-fn="' + esc(fn) + '" style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap"><select class="fs" style="width:auto" id="' + id + '" onchange="perSel(this)">' + PER_OPTS.map(o => '<option value="' + o[0] + '"' + ((cu ? 'custom' : val) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>' +
+    (cu ? '<input class="fi" type="date" style="width:auto" value="' + esc(p[1]) + '" onchange="perSel(this)"><span class="mu">to</span><input class="fi" type="date" style="width:auto" value="' + esc(p[2]) + '" onchange="perSel(this)">' : '') + '</span>';
+}
+function perSel(el) {
+  const w = el.closest('.persel'); let v;
+  if (el.tagName === 'SELECT') { v = el.value; if (v === 'custom') v = 'c:' + today().slice(0, 8) + '01:' + today(); }
+  else { const d = w.querySelectorAll('input'); let a = d[0].value || today(), b = d[1].value || today(); if (a > b) { const t = a; a = b; b = t; } v = 'c:' + a + ':' + b; }
+  new Function('v', w.dataset.fn.replace(/this\.value/g, 'v'))(v);
+}
+function perRange(per) {   // -> [from, to] (yyyy-mm-dd) or null for all time
+  per = String(per || 'all'); const t = today(), y = +t.slice(0, 4), m = +t.slice(5, 7), pad = n => String(n).padStart(2, '0');
+  if (per === 'all') return null; if (per === 'td') return [t, t];
+  if (per === 'tm') return [y + '-' + pad(m) + '-01', t];
+  if (per === 'lm') { const py = m === 1 ? y - 1 : y, pm = m === 1 ? 12 : m - 1, last = new Date(py, pm, 0).getDate(); return [py + '-' + pad(pm) + '-01', py + '-' + pad(pm) + '-' + pad(last)]; }
+  if (per === 'fy') return [(m >= 4 ? y : y - 1) + '-04-01', t];
+  if (per.startsWith('c:')) { const p = per.split(':'); return [p[1], p[2]]; }
+  const lim = new Date(); lim.setDate(lim.getDate() - (+per)); return [lim.toISOString().slice(0, 10), t];
+}
+function perLabel(per) { const r = perRange(per); return r ? fdate(r[0]) + ' to ' + fdate(r[1]) : 'all time'; }
+function inPer(d, per) { const r = perRange(per); return !r || (d >= r[0] && d <= r[1]); }
 function vlistPage(types) {
   const f = PG.f; f.per = f.per || '30'; f.q = f.q || '';
   const list = V.filter(v => types.includes(v.type) && inPer(v.date, f.per) && (!f.q || (v.no + ' ' + vsum(v).replace(/<[^>]*>/g, '') + ' ' + v.lines.map(l => l.name + ' ' + l.batch).join(' ')).toLowerCase().includes(f.q.toLowerCase()))).sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.ts - a.ts);
@@ -972,18 +1023,19 @@ function pgReports() {
     '<div class="nav-sec" style="padding-left:0">Print documents</div><div class="quick-grid">' + docs.map(d => '<div class="quick-card" onclick="' + d[2] + '"><div style="font-weight:700;font-size:14px">' + d[0] + '</div><div class="mu" style="margin-top:4px">' + d[1] + '</div></div>').join('') + '</div>' +
     '<div class="nav-sec" style="padding-left:0">Analytics reports — click to open, choose period, print or export</div><div class="quick-grid">' + Object.keys(RPT).map(k => '<div class="quick-card" onclick="openReport(\'' + k + '\')"><div style="font-weight:700;font-size:14px">' + RPT[k].ic + ' ' + RPT[k].n + '</div><div class="mu" style="margin-top:4px">' + RPT[k].sub + '</div></div>').join('') + '</div>';
 }
+const asOnOf = per => /^\d{4}-\d\d-\d\d$/.test(per || '') ? per : today();
 function reportHTML(k, per) {
-  const R = RPT[k], d = R.fn(per), co = S.company || {};
-  return '<div class="doc"><div class="doc-h"><div><div style="font-size:16px;font-weight:800">' + esc(co.name || '') + '</div><div style="font-size:10px;color:#555">' + esc(R.n) + (R.noPer ? ' — as on ' + fdate(today()) : ' — ' + (per === 'all' ? 'all time' : 'last ' + per + ' days')) + '</div></div><div style="text-align:right;font-size:10px;color:#555">Printed ' + ftime(Date.now()) + '</div></div>' +
+  const R = RPT[k]; let d; if (R.noPer) { ASON = asOnOf(per); _L = null; try { d = R.fn(); } finally { ASON = null; _L = null; } } else d = R.fn(per); const co = S.company || {};
+  return '<div class="doc"><div class="doc-h"><div><div style="font-size:16px;font-weight:800">' + esc(co.name || '') + '</div><div style="font-size:10px;color:#555">' + esc(R.n) + (R.noPer ? ' — as on ' + fdate(asOnOf(per)) : ' — ' + perLabel(per)) + '</div></div><div style="text-align:right;font-size:10px;color:#555">Printed ' + ftime(Date.now()) + '</div></div>' +
     '<div style="overflow-x:auto"><table class="dtbl"><thead><tr>' + d.cols.map(c => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>' + (d.rows.map(r => '<tr>' + r.map(c => '<td>' + cell(c) + '</td>').join('') + '</tr>').join('') || '<tr><td colspan="' + d.cols.length + '">No data</td></tr>') + '</tbody></table></div></div>';
 }
 function openReport(k, per) {
-  const R = RPT[k]; per = per || '30';
-  const o = openModal(hdr(R.ic + ' ' + R.n, R.sub) + '<div class="btns-row no-print" style="margin-bottom:10px">' + (R.noPer ? '' : periodSel('rp-per', per, 'openReport(\'' + k + '\',this.value);closeModalUnder()')) + '<button class="btn btn-primary" onclick="printHTML(reportHTML(\'' + k + '\',\'' + per + '\'))">🖨 Print</button><button class="btn btn-ghost" onclick="csvReport(\'' + k + '\',\'' + per + '\')">⬇ CSV</button></div>' + reportHTML(k, per) + '<div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Close</button></div>', 'modal-xl');
+  const R = RPT[k]; per = per || (R.noPer ? today() : 'all');
+  const o = openModal(hdr(R.ic + ' ' + R.n, R.sub) + '<div class="btns-row no-print" style="margin-bottom:10px">' + (R.noPer ? '<span class="mu">As on date</span><input class="fi" type="date" style="width:auto" max="' + today() + '" value="' + asOnOf(per) + '" onchange="openReport(\'' + k + '\',this.value||\'\');closeModalUnder()">' : periodSel('rp-per', per, 'openReport(\'' + k + '\',this.value);closeModalUnder()')) + '<button class="btn btn-primary" onclick="printHTML(reportHTML(\'' + k + '\',\'' + per + '\'))">🖨 Print</button><button class="btn btn-ghost" onclick="csvReport(\'' + k + '\',\'' + per + '\')">⬇ CSV</button></div>' + reportHTML(k, per) + '<div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Close</button></div>', 'modal-xl');
 }
 function download(name, text, mime) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: mime || 'text/csv' })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
 const csvCell = c => { let s = String(cell(c)).replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&quot;/g, '"'); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
-function csvReport(k, per) { const d = RPT[k].fn(per); download('kravins_' + k + '_' + today() + '.csv', [d.cols.map(csvCell).join(',')].concat(d.rows.map(r => r.map(csvCell).join(','))).join('\n')); }
+function csvReport(k, per) { let d; if (RPT[k].noPer) { ASON = asOnOf(per); _L = null; try { d = RPT[k].fn(); } finally { ASON = null; _L = null; } } else d = RPT[k].fn(per); download('kravins_' + k + '_' + today() + '.csv', [d.cols.map(csvCell).join(',')].concat(d.rows.map(r => r.map(csvCell).join(','))).join('\n')); }
 function dispatchPick() {
   const list = V.filter(v => v.type === 'DSP').sort((a, b) => b.ts - a.ts);
   openModal(hdr('🚛 Dispatch Note') + (list.length ? fld('Select dispatch / invoice', '<select class="fs" id="dp-sel">' + list.map(v => '<option value="' + v.id + '">' + esc(v.meta.invNo || v.no) + ' — ' + esc(v.meta.distName) + ' — ' + fdate(v.date) + (v.status === 'void' ? ' (VOID)' : '') + '</option>').join('') + '</select>') : '<div class="empty">No dispatches yet</div>') + '<div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' + (list.length ? '<button class="btn btn-primary" onclick="{const id=$(\'dp-sel\').value;closeModal();viewVoucher(id)}">Open</button>' : '') + '</div>');
@@ -1142,7 +1194,10 @@ function setDist() {
 }
 function editDist(i) { const d = i >= 0 ? S.dists[i] : { id: '', name: '', city: '', contact: '', gstin: '', addr: '', disc: false }; F = { kind: 'dist', i, d: Object.assign({}, d) };
   openModal(hdr(i >= 0 ? 'Edit distributor' : 'New distributor') + '<div class="form-row">' + fld('Name *', finp('d-n', d.name, 'text', 'oninput="F.d.name=this.value"')) + fld('City', finp('d-c', d.city, 'text', 'oninput="F.d.city=this.value"')) + '</div><div class="form-row">' + fld('Contact', finp('d-p', d.contact, 'text', 'oninput="F.d.contact=this.value"')) + fld('GSTIN', finp('d-g', d.gstin, 'text', 'oninput="F.d.gstin=this.value"')) + '</div>' + fld('Address', finp('d-a', d.addr || '', 'text', 'oninput="F.d.addr=this.value"')) + actions('Save', 'saveDist')); }
-async function saveDist() { if (!F.d.name.trim()) throw new Error('Name is required'); if (F.i >= 0) S.dists[F.i] = F.d; else { F.d.id = 'd' + Date.now().toString(36); S.dists.push(F.d); } await saveConfig(); closeModal(); toast('✅ Saved'); refreshPage(); }
+async function saveDist() {
+  if (!F.d.name.trim()) throw new Error('Name is required');
+  const nm = F.d.name.trim().toLowerCase(), gs = (F.d.gstin || '').trim().toLowerCase(), same = S.dists.filter((x, j) => j !== F.i && (x.name.trim().toLowerCase() === nm || (gs && (x.gstin || '').trim().toLowerCase() === gs)));
+  if (same.length && !(await dupDialog('Distributor already exists', 'A distributor with the same name' + (gs ? ' or GSTIN' : '') + ' is already in the list. Adding another creates a duplicate.', same.map(x => '<div class="bom-box" style="margin:6px 0"><div class="bom-row"><span><b>' + esc(x.name) + '</b>' + (x.city ? ' — ' + esc(x.city) : '') + '</span><span class="mu">' + esc(x.gstin || '') + '</span></div></div>').join(''), 'Yes, add anyway'))) throw new Error('Not saved — cancelled as a possible duplicate'); if (F.i >= 0) S.dists[F.i] = F.d; else { F.d.id = 'd' + Date.now().toString(36); S.dists.push(F.d); } await saveConfig(); closeModal(); toast('✅ Saved'); refreshPage(); }
 async function distToggle(i) { const d = S.dists[i]; d.disc = !d.disc; try { await saveConfig(); } catch (e) { d.disc = !d.disc; throw e; } refreshPage(); }
 /* flavours */
 function setFlav() { return '<div class="btns-row" style="margin-bottom:10px">' + btn('＋ Add flavour', 'editFlav(-1)') + '</div><div class="tbl-wrap"><table><thead><tr><th>Item-code</th><th>Name</th><th>Batch-code</th><th></th></tr></thead><tbody>' + S.flavours.map((f, i) => '<tr><td><b>' + esc(f.code) + '</b></td><td>' + esc(f.name) + '</td><td>' + esc(f.bc) + '</td><td><button class="btn btn-ghost btn-sm" onclick="editFlav(' + i + ')">✎ Edit</button></td></tr>').join('') + '</tbody></table></div>'; }
