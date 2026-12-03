@@ -437,6 +437,34 @@ function canVoid(v) {
   if (AUTH.isAdmin) return true;
   return Date.now() - v.ts <= VOID_WINDOW_MS;
 }
+/* Duplicate whose stock was already consumed later: move those later consumptions to the other (original) batches of the same item,
+   so the duplicate can be deleted.  apply=false -> dry run (returns feasibility only).  Returns {ok, changed:[vouchers], bad:[text]} */
+function relinkPlan(v, apply) {
+  const keepV = V, bk = new Map(V.map(x => [x, JSON.stringify(x.lines)])), changed = new Set(); let ok = true; const bad = [];
+  V = V.filter(x => x !== v); _L = null;
+  try {
+    for (const id of new Set(v.lines.map(l => l.item))) for (let guard = 0; guard < 300 && ok; guard++) {
+      const bt = batches(id, true), nb_ = bt.find(b => b.qty < -1e-6); if (!nb_) break;
+      let def = -nb_.qty; const donors = bt.filter(b => b.qty > 1e-6 && b.code !== nb_.code).map(b => ({ code: b.code, qty: b.qty, rate: b.rate }));
+      const cons = V.filter(x => x.status !== 'void').sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.ts || 0) - (a.ts || 0));
+      for (const w of cons) for (const l of w.lines.slice()) {
+        if (def <= 1e-9 || l.d !== 'out' || l.item !== id || l.batch !== nb_.code) continue;
+        let take = Math.min(l.qty, def);
+        while (take > 1e-9) {
+          const dn = donors.find(x => x.qty > 1e-9); if (!dn) { ok = false; bad.push(iname(id) + ': not enough other stock to re-link ' + num(def, 3)); take = 0; break; }
+          const mv = Math.min(take, dn.qty);
+          if (mv >= l.qty - 1e-9) { l.batch = dn.code; l.rate = r3(dn.rate); } else { l.qty = r3(l.qty - mv); w.lines.push(Object.assign({}, l, { qty: r3(mv), batch: dn.code, rate: r3(dn.rate) })); }
+          dn.qty -= mv; take -= mv; def -= mv; changed.add(w);
+        }
+        if (!ok) break;
+      }
+      if (ok && def > 1e-6) { ok = false; bad.push(iname(id) + ' / ' + nb_.code + ' still short by ' + num(def, 3)); }
+      _L = null;
+    }
+  } finally { V = keepV; _L = null; }
+  if (!ok || !apply) { for (const [x, j] of bk) x.lines = JSON.parse(j); _L = null; return { ok, changed: [...changed], bad }; }
+  return { ok, changed: [...changed], bad };
+}
 function voidBlockers(v) {   // would removing this voucher make any batch negative?
   const keep = V; V = V.filter(x => x !== v); _L = null;
   const bad = [];
@@ -921,14 +949,21 @@ function viewVoucher(id) {
 function printVoucher(id) { printHTML(voucherDoc(vById(id))); }
 function printHTML(html) { const p = $('print-area'); p.innerHTML = html; window.print(); }
 function voidAsk(id) {
-  const v = vById(id), bad = voidBlockers(v), late = AUTH.isAdmin && Date.now() - v.ts > VOID_WINDOW_MS;
+  const v = vById(id), bad = voidBlockers(v), relink = bad.length && AUTH.isAdmin && relinkPlan(v, false).ok, late = AUTH.isAdmin && Date.now() - v.ts > VOID_WINDOW_MS;
   openModal(hdr('🗑 Delete voucher ' + esc(v.no)) + (late ? '<div class="alert alert-warning">⚠ This voucher is older than 30 minutes. Deleting it changes past stock and valuation. The action is audited.</div>' : '') +
-    (bad.length ? '<div class="alert alert-danger">Cannot delete: later transactions already used this stock.<br>' + bad.map(esc).join('<br>') + '<br>Delete those later vouchers first (or use a Stock Adjustment).</div>' : '<div class="mu">Stock effect of this voucher is fully reversed. The voucher stays visible as VOID.</div>' + fld('Reason', '<input class="fi" id="void-why" placeholder="Why is it being deleted?">')) +
-    '<div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Back</button>' + (bad.length ? '' : '<button class="btn btn-danger btn-save" onclick="once(this,()=>doVoid(\'' + id + '\'))">Confirm delete</button>') + '</div>');
+    (bad.length ? '<div class="alert alert-danger">Cannot delete directly: later transactions already used this stock.<br>' + bad.map(esc).join('<br>') + (relink ? '<br><br><b>Duplicate entry?</b> As admin you can delete it and automatically move those later uses to the other (original) batches of the same item. Stock stays correct; the affected later vouchers are updated.' : '<br>Delete those later vouchers first (or use a Stock Adjustment).') + '</div>' + (relink ? fld('Reason', '<input class="fi" id="void-why" placeholder="e.g. duplicate entry">') : '') : '<div class="mu">Stock effect of this voucher is fully reversed. The voucher stays visible as VOID.</div>' + fld('Reason', '<input class="fi" id="void-why" placeholder="Why is it being deleted?">')) +
+    '<div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Back</button>' + (bad.length && !relink ? '' : '<button class="btn btn-danger btn-save" onclick="once(this,()=>doVoid(\'' + id + '\'))">' + (bad.length ? 'Delete &amp; re-link later entries' : 'Confirm delete') + '</button>') + '</div>');
 }
 async function doVoid(id) {
   const v = vById(id); if (!canVoid(v)) throw new Error('You no longer have the right to delete this voucher');
-  if (voidBlockers(v).length) throw new Error('Later transactions depend on this voucher'); const why = ($('void-why') || {}).value || '';
+  const why = ($('void-why') || {}).value || '';
+  if (voidBlockers(v).length) {
+    if (!AUTH.isAdmin) throw new Error('Later transactions depend on this voucher');
+    if (!why.trim()) throw new Error('Enter a reason');
+    const pl = relinkPlan(v, true); if (!pl.ok) throw new Error('Cannot re-link: ' + pl.bad.join('; '));
+    for (const w of pl.changed) await api({ action: 'updateVoucher', v: w });
+    if (voidBlockers(v).length) throw new Error('Still blocked after re-linking');
+  }
   if (AUTH.isAdmin && Date.now() - v.ts > VOID_WINDOW_MS && !why.trim()) throw new Error('Enter a reason');
   const r = await api({ action: 'voidVoucher', id, by: AUTH.name, why }); v.status = 'void'; v.voidBy = AUTH.name; v.voidTs = r.voidTs || Date.now(); v.voidWhy = why; _L = null;
   closeAllModals(); toast('Voucher ' + v.no + ' deleted (void)'); refreshPage();
@@ -936,12 +971,12 @@ async function doVoid(id) {
 
 /* ---------- item movement popup ---------- */
 function movement(id, per) {
-  const it = I(id); if (!it) return; per = per || '30';
+  const it = I(id); if (!it) return; per = per || 'all';
   const all = (L().mv[id] || []).slice().sort((a, b) => (a.v.date || '').localeCompare(b.v.date || '') || (a.v.ts || 0) - (b.v.ts || 0));
-  const lim = per === 'all' ? '' : (() => { const d = new Date(); d.setDate(d.getDate() - (+per)); return d.toISOString().slice(0, 10); })();
-  let open = 0; all.forEach(x => { if (lim && x.v.date < lim) open += x.l.d === 'in' ? x.l.qty : -x.l.qty; });
+  const rg = perRange(per), lo = rg ? rg[0] : '', hi = rg ? rg[1] : '9999-12-31';
+  let open = 0; all.forEach(x => { if (lo && x.v.date < lo) open += x.l.d === 'in' ? x.l.qty : -x.l.qty; });
   let run = open, tin = 0, tout = 0;
-  const rows = all.filter(x => !lim || x.v.date >= lim).map(x => { const q = x.l.qty; if (x.l.d === 'in') { run += q; tin += q; } else { run -= q; tout += q; } return '<tr class="clk" onclick="viewVoucher(\'' + x.v.id + '\')"><td>' + fdate(x.v.date) + '</td><td><b>' + esc(x.v.no) + '</b><br><span class="mu">' + esc(VT[x.v.type] ? VT[x.v.type].n : x.v.type) + '</span></td><td style="font-family:monospace">' + esc(x.l.batch) + '</td><td style="color:var(--grn)">' + (x.l.d === 'in' ? num(q, 3) : '') + '</td><td style="color:var(--red)">' + (x.l.d === 'out' ? num(q, 3) : '') + '</td><td><b>' + num(run, 3) + '</b></td><td class="mu">' + esc(x.v.meta && (x.v.meta.distName || x.v.meta.supplier || x.v.meta.to) || '') + '</td></tr>'; }).join('');
+  const rows = all.filter(x => (!lo || x.v.date >= lo) && x.v.date <= hi).map(x => { const q = x.l.qty; if (x.l.d === 'in') { run += q; tin += q; } else { run -= q; tout += q; } return '<tr class="clk" onclick="viewVoucher(\'' + x.v.id + '\')"><td>' + fdate(x.v.date) + '</td><td><b>' + esc(x.v.no) + '</b><br><span class="mu">' + esc(VT[x.v.type] ? VT[x.v.type].n : x.v.type) + '</span></td><td style="font-family:monospace">' + esc(x.l.batch) + '</td><td style="color:var(--grn)">' + (x.l.d === 'in' ? num(q, 3) : '') + '</td><td style="color:var(--red)">' + (x.l.d === 'out' ? num(q, 3) : '') + '</td><td><b>' + num(run, 3) + '</b></td><td class="mu">' + esc(x.v.meta && (x.v.meta.distName || x.v.meta.supplier || x.v.meta.to) || '') + '</td></tr>'; }).join('');
   const bs = batches(id, true).filter(b => b.qty > 1e-6 || Math.abs(b.qty) > 1e-6);
   const html = hdr(TYPES[it.type].icon + ' ' + esc(it.name), (it.code ? 'Code ' + esc(it.code) + ' · ' : '') + TYPES[it.type].n + ' · unit ' + esc(it.unit)) +
     '<div class="btns-row" style="margin-bottom:10px">' + periodSel('mv-per', per, 'movement(\'' + id + '\',this.value);closeModalUnder()') + '<span class="mu">Current stock <b style="color:var(--tx)">' + stockLabel(id) + '</b>' + (it.type === 'fg' && cartonsLabel(id) ? ' = ' + cartonsLabel(id) : '') + ' · value <b style="color:var(--tx)">' + inr(stockVal(id)) + '</b></span></div>' +
