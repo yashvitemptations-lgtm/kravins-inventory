@@ -435,6 +435,7 @@ const vById = id => V.find(v => v.id === id);
 function canVoid(v) {
   if (v.status === 'void') return false;
   if (AUTH.isAdmin) return true;
+  if (v.type === 'OPN') return false;   // opening stock: admin only
   return Date.now() - v.ts <= VOID_WINDOW_MS;
 }
 /* Duplicate whose stock was already consumed later: move those later consumptions to the other (original) batches of the same item,
@@ -640,8 +641,9 @@ async function savePurchase() {
 }
 
 /* ---------- OPENING STOCK ---------- */
-function openOpening() {
-  F = { kind: 'opn', date: today(), remarks: 'Opening stock', rows: [{ item: '', qty: '', rate: '', batch: '' }], _o: {} };
+function openOpening(itemId) {
+  if (!AUTH.isAdmin) return toast('Opening stock can be entered by the admin only', 'err');
+  F = { kind: 'opn', date: today(), remarks: 'Opening stock', rows: [{ item: itemId || '', qty: '', rate: '', batch: '' }], _o: {} };
   F._o.rows = { types: Object.keys(TYPES), cols: ['item', 'qty', 'unit', 'rate', 'txt'], head: ['Item', 'Qty', 'Unit', 'Cost / unit ₹', 'Batch code (blank = auto)'], add: 'Add item', all: 1, blank: { rate: '', batch: '' } };
   openModal(hdr('📥 Opening Stock', 'Enter stock already on hand when you start using the system (admin).') + '<div class="form-row">' + fld('As-on date (choose any date)', finp('f-date', F.date, 'date', bind('f-date', 'date')) + '<div style="margin-top:4px"><a href="#" onclick="F.date=\'2026-04-01\';sv(\'f-date\',F.date);return false">Set 1 Apr 2026</a></div>') + fld('Remarks', finp('f-rem', F.remarks, 'text', bind('f-rem', 'remarks'))) + '</div>' + reBox('rows') + actions('Save Opening Stock', 'saveOpening'), 'modal-lg');
 }
@@ -892,11 +894,11 @@ function perRange(per) {   // -> [from, to] (yyyy-mm-dd) or null for all time
 function perLabel(per) { const r = perRange(per); return r ? fdate(r[0]) + ' to ' + fdate(r[1]) : 'all time'; }
 function inPer(d, per) { const r = perRange(per); return !r || (d >= r[0] && d <= r[1]); }
 function vlistPage(types) {
-  const f = PG.f; f.per = f.per || '30'; f.q = f.q || '';
+  const f = PG.f; f.per = f.per || 'all'; f.q = f.q || '';
   const list = V.filter(v => types.includes(v.type) && inPer(v.date, f.per) && (!f.q || (v.no + ' ' + vsum(v).replace(/<[^>]*>/g, '') + ' ' + v.lines.map(l => l.name + ' ' + l.batch).join(' ')).toLowerCase().includes(f.q.toLowerCase()))).sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.ts - a.ts);
   return '<div class="btns-row" style="margin-bottom:10px">' + periodSel('vf-per', f.per, 'PG.f.per=this.value;refreshPage()') + '<input class="fi" style="width:240px" placeholder="Search voucher / item / batch / party" value="' + esc(f.q) + '" onkeydown="if(event.key===\'Enter\'){PG.f.q=this.value;refreshPage()}" onblur="if(PG.f.q!==this.value){PG.f.q=this.value;refreshPage()}"></div>' + vtable(list, list.length + ' voucher(s)');
 }
-function pgPurchase() { return pageHead('🛒 Purchase', 'Multi-item purchase with freight / extra costs allocated into the effective rate.', btn('＋ New Purchase', 'openPurchase()') + (AUTH.isAdmin ? btn('📥 Opening Stock', 'openOpening()', 'btn-ghost') : '')) + vlistPage(['PUR', 'OPN']); }
+function pgPurchase() { return pageHead('🛒 Purchase', 'Multi-item purchase with freight / extra costs allocated into the effective rate.', btn('＋ New Purchase', 'openPurchase()')) + vlistPage(['PUR']); }
 function pgProduction() {
   const t = PG.arg || 'PPR'; PG.arg = t;
   const tabs = '<div class="stage-tabs">' + STAGE_TYPES.map((s, i) => '<div class="stage-tab' + (s === t ? ' active' : '') + '" onclick="PG.arg=\'' + s + '\';PG.f={};refreshPage()">' + (i + 1) + '. ' + VT[s].n + '</div>').join('') + '</div>';
@@ -1101,11 +1103,16 @@ function batchSlipShow() { const id = $('bs-it').value, code = $('bs-b').value; 
 /* ================= ITEM & BATCH CODE MASTER ================= */
 function pgCodes() {
   const t = PG.arg || 'items'; PG.arg = t; const q = (PG.f.q || '').toLowerCase();
-  const tabs = '<div class="stage-tabs">' + [['items', 'Item Codes'], ['batch', 'Batch Code Formats'], ['key', 'Code Key']].map(s => '<div class="stage-tab' + (s[0] === t ? ' active' : '') + '" onclick="PG.arg=\'' + s[0] + '\';refreshPage()">' + s[1] + '</div>').join('') + '</div>';
+  const tabs = '<div class="stage-tabs">' + [['items', 'Item Codes'], ['opening', 'Opening Stock'], ['batch', 'Batch Code Formats'], ['key', 'Code Key']].map(s => '<div class="stage-tab' + (s[0] === t ? ' active' : '') + '" onclick="PG.arg=\'' + s[0] + '\';refreshPage()">' + s[1] + '</div>').join('') + '</div>';
   let body = '';
   if (t === 'items') {
     const its = S.items.filter(i => (!q || (i.name + ' ' + i.code + ' ' + TYPES[i.type].n).toLowerCase().includes(q)));
-    body = '<div class="btns-row" style="margin-bottom:10px"><input class="fi" style="width:260px" placeholder="Search name / code" value="' + esc(PG.f.q || '') + '" onchange="PG.f.q=this.value;refreshPage()">' + (AUTH.isAdmin ? btn('＋ New item', 'pickNewItemType()', 'btn-ghost') : '') + '<button class="btn btn-ghost" onclick="exportCodes()">⬇ Export CSV</button></div><div class="tbl-wrap"><div style="overflow-x:auto"><table><thead><tr><th>Category</th><th>Item</th><th>Item code</th><th>Batch prefix</th><th>UOM</th><th>Status</th>' + (AUTH.isAdmin ? '<th></th>' : '') + '</tr></thead><tbody>' + its.map(i => '<tr class="' + (i.disc ? 'disc' : '') + '"><td>' + TYPES[i.type].n + '</td><td><b>' + esc(i.name) + '</b></td><td>' + (i.code ? '<span class="icode">' + esc(i.code) + '</span>' : '<span class="mu">—</span>') + '</td><td style="font-family:monospace">' + esc(i.bp || '') + 'NN' + 'MMYY</td><td>' + esc(i.unit) + '</td><td>' + (i.disc ? 'Discontinued' : 'Active') + '</td>' + (AUTH.isAdmin ? '<td>' + (i.type === 'dg' ? '<button class="btn btn-ghost btn-sm" onclick="editDg(\'' + i.id + '\')">✎ Edit</button> <button class="btn btn-ghost btn-sm" onclick="delDg(\'' + i.id + '\')">🗑 Delete</button>' : '<button class="btn btn-ghost btn-sm" onclick="editItem(\'' + i.id + '\')">✎ Edit</button>') + '</td>' : '') + '</tr>').join('') + '</tbody></table></div></div><div class="mu">' + its.length + ' item codes</div>';
+    const opq = {}; V.forEach(v => { if (v.type === 'OPN' && v.status !== 'void') v.lines.forEach(l => { if (l.d === 'in') opq[l.item] = r3((opq[l.item] || 0) + l.qty); }); });
+    body = '<div class="btns-row" style="margin-bottom:10px"><input class="fi" style="width:260px" placeholder="Search name / code" value="' + esc(PG.f.q || '') + '" onchange="PG.f.q=this.value;refreshPage()">' + (AUTH.isAdmin ? btn('＋ New item', 'pickNewItemType()', 'btn-ghost') + btn('📥 Opening Stock', 'PG.arg=\'opening\';refreshPage()', 'btn-ghost') : '') + '<button class="btn btn-ghost" onclick="exportCodes()">⬇ Export CSV</button></div><div class="tbl-wrap"><div style="overflow-x:auto"><table><thead><tr><th>Category</th><th>Item</th><th>Item code</th><th>Batch prefix</th><th>UOM</th><th>Opening qty</th><th>Status</th>' + (AUTH.isAdmin ? '<th></th>' : '') + '</tr></thead><tbody>' + its.map(i => '<tr class="' + (i.disc ? 'disc' : '') + '"><td>' + TYPES[i.type].n + '</td><td><b>' + esc(i.name) + '</b></td><td>' + (i.code ? '<span class="icode">' + esc(i.code) + '</span>' : '<span class="mu">—</span>') + '</td><td style="font-family:monospace">' + esc(i.bp || '') + 'NN' + 'MMYY</td><td>' + esc(i.unit) + '</td><td>' + (opq[i.id] ? num(opq[i.id], 3) : '<span class="mu">—</span>') + '</td><td>' + (i.disc ? 'Discontinued' : 'Active') + '</td>' + (AUTH.isAdmin ? '<td style="white-space:nowrap"><button class="btn btn-ghost btn-sm" title="Opening stock" onclick="openOpening(\'' + i.id + '\')">📥 Opening</button> ' + (i.type === 'dg' ? '<button class="btn btn-ghost btn-sm" onclick="editDg(\'' + i.id + '\')">✎ Edit</button> <button class="btn btn-ghost btn-sm" onclick="delDg(\'' + i.id + '\')">🗑 Delete</button>' : '<button class="btn btn-ghost btn-sm" onclick="editItem(\'' + i.id + '\')">✎ Edit</button>') + '</td>' : '') + '</tr>').join('') + '</tbody></table></div></div><div class="mu">' + its.length + ' item codes</div>';
+  } else if (t === 'opening') {
+    const tot = V.filter(v => v.type === 'OPN' && v.status !== 'void').reduce((a, v) => a + v.lines.length, 0);
+    body = '<div class="alert" style="background:var(--surface2);margin-bottom:10px">Opening stock entries. Only the <b>admin</b> can add, edit or delete them — open an entry and use <b>✎ Edit</b> to change quantities, cost or date. You can also add opening stock of a single item from the <b>Item Codes</b> tab (📥 button on its row).</div>' +
+      (AUTH.isAdmin ? '<div class="btns-row" style="margin-bottom:10px">' + btn('＋ Add Opening Stock (many items)', 'openOpening()') + '<span class="mu">' + tot + ' opening line(s) saved</span></div>' : '') + vlistPage(['OPN']);
   } else if (t === 'batch') {
     body = (AUTH.isAdmin ? '<div class="btns-row" style="margin-bottom:10px">' + btn('＋ Add format', 'editBF(-1)', 'btn-ghost') + '</div>' : '') + '<div class="tbl-wrap"><table><thead><tr><th>Description</th><th>Batch code format</th><th>Notes</th><th>Status</th>' + (AUTH.isAdmin ? '<th></th>' : '') + '</tr></thead><tbody>' + S.batchFormats.map((b, i) => '<tr class="' + (b.status === 'Discontinued' ? 'disc' : '') + '"><td>' + esc(b.desc) + '</td><td style="font-family:monospace"><b>' + esc(b.fmt) + '</b></td><td class="mu">' + esc(b.note) + '</td><td>' + esc(b.status) + '</td>' + (AUTH.isAdmin ? '<td><button class="btn btn-ghost btn-sm" onclick="editBF(' + i + ')">✎</button></td>' : '') + '</tr>').join('') + '</tbody></table></div><div class="mu">The app generates real batch codes as <b>prefix + running no. (01…) + MMYY</b>. XX in the formats = running number.</div>';
   } else {
