@@ -478,14 +478,14 @@ function itemOpts(types, sel, opt) {
   opt = opt || {};
   let h = '<option value="">— select —</option>';
   for (const t of types) {
-    const list = S.items.filter(i => i.type === t && (!i.disc || i.id === sel || stock(i.id) > 0));
+    const list = S.items.filter(i => i.type === t && (opt.all || !i.disc || i.id === sel || stock(i.id) > 0));
     if (!list.length) continue;
     h += '<optgroup label="' + esc(TYPES[t].n) + '">' + list.map(i => '<option value="' + i.id + '"' + (i.id === sel ? ' selected' : '') + '>' + esc(i.name) + (i.code ? ' [' + esc(i.code) + ']' : '') + (i.disc ? ' (disc)' : '') + (opt.stock ? ' — ' + num(stock(i.id), 2) + ' ' + i.unit : '') + '</option>').join('') + '</optgroup>';
   }
   return h;
 }
 const CELL = {
-  item: (k, i, r, o) => '<td><select class="fs" style="min-width:200px" onchange="rowSet(\'' + k + '\',' + i + ',\'item\',this.value,true)">' + itemOpts(o.types, r.item, { stock: o.showStock }) + '</select></td>',
+  item: (k, i, r, o) => '<td><select class="fs" style="min-width:200px" onchange="rowSet(\'' + k + '\',' + i + ',\'item\',this.value,true)">' + itemOpts(o.types, r.item, { stock: o.showStock, all: o.all }) + '</select></td>',
   qty: (k, i, r) => '<td><input class="fi" type="number" step="any" min="0" style="width:90px" value="' + (r.qty === undefined || r.qty === '' ? '' : r.qty) + '" oninput="rowSet(\'' + k + '\',' + i + ',\'qty\',this.value)"></td>',
   rate: (k, i, r) => '<td><input class="fi" type="number" step="any" min="0" style="width:90px" value="' + (r.rate === undefined || r.rate === '' ? '' : r.rate) + '" oninput="rowSet(\'' + k + '\',' + i + ',\'rate\',this.value)"></td>',
   val: (k, i, r) => '<td><input class="fi" type="number" step="any" min="0" style="width:100px" id="val-' + k + '-' + i + '" value="' + (r.val === undefined || r.val === '' ? '' : r.val) + '" oninput="rowSet(\'' + k + '\',' + i + ',\'val\',this.value)"></td>',
@@ -642,8 +642,8 @@ async function savePurchase() {
 /* ---------- OPENING STOCK ---------- */
 function openOpening() {
   F = { kind: 'opn', date: today(), remarks: 'Opening stock', rows: [{ item: '', qty: '', rate: '', batch: '' }], _o: {} };
-  F._o.rows = { types: Object.keys(TYPES), cols: ['item', 'qty', 'unit', 'rate', 'txt'], head: ['Item', 'Qty', 'Unit', 'Cost / unit ₹', 'Batch code (blank = auto)'], add: 'Add item', blank: { rate: '', batch: '' } };
-  openModal(hdr('📥 Opening Stock', 'Enter stock already on hand when you start using the system (admin).') + '<div class="form-row">' + fld('As-on date', finp('f-date', F.date, 'date', bind('f-date', 'date'))) + fld('Remarks', finp('f-rem', F.remarks, 'text', bind('f-rem', 'remarks'))) + '</div>' + reBox('rows') + actions('Save Opening Stock', 'saveOpening'), 'modal-lg');
+  F._o.rows = { types: Object.keys(TYPES), cols: ['item', 'qty', 'unit', 'rate', 'txt'], head: ['Item', 'Qty', 'Unit', 'Cost / unit ₹', 'Batch code (blank = auto)'], add: 'Add item', all: 1, blank: { rate: '', batch: '' } };
+  openModal(hdr('📥 Opening Stock', 'Enter stock already on hand when you start using the system (admin).') + '<div class="form-row">' + fld('As-on date (choose any date)', finp('f-date', F.date, 'date', bind('f-date', 'date')) + '<div style="margin-top:4px"><a href="#" onclick="F.date=\'2026-04-01\';sv(\'f-date\',F.date);return false">Set 1 Apr 2026</a></div>') + fld('Remarks', finp('f-rem', F.remarks, 'text', bind('f-rem', 'remarks'))) + '</div>' + reBox('rows') + actions('Save Opening Stock', 'saveOpening'), 'modal-lg');
 }
 async function saveOpening() {
   const rows = needRows(F.rows), used = {};
