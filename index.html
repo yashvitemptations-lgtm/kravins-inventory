@@ -548,6 +548,7 @@ const STG = {
   FGP: { out: ['fg'], inT: ['s2', 'pm'], hint: 'Pouch-packed goli + packing material (pouch / box / jar / dangler …) → finished goods.' },
   WSP: { out: ['ws'], inT: ['fg', 'pm'], hint: 'Finished goods + carton → wholesale carton.' },
 };
+const DMGST = ['CFM', 'S2P'];   // stages where damaged output can be booked
 const WTYPES = ['rm', 'pp', 'bm', 's1', 'dg'];
 function bomRows(outId, qty) {
   const it = I(outId); if (!it) return [];
@@ -555,14 +556,14 @@ function bomRows(outId, qty) {
 }
 function openStage(type) {
   const st = STG[type];
-  F = { kind: 'stage', type, date: today(), out: '', qty: '', dmg: '', rows: [], remarks: '', _o: { rows: { types: st.inT, cols: ['item', 'ibatch', 'qty', 'stock', 'cost'], head: ['Input item', 'Input batch', 'Qty', 'Available (all batches)', 'Est. cost'], add: 'Add input item', showStock: true } } };
-  F.baseQty = () => (+F.qty || 0) + (type === 'CFM' ? (+F.dmg || 0) : 0);
+  F = { kind: 'stage', type, date: today(), out: '', qty: '', dmg: '', dmgDest: 'store', rows: [], remarks: '', _o: { rows: { types: st.inT, cols: ['item', 'ibatch', 'qty', 'stock', 'cost'], head: ['Input item', 'Input batch', 'Qty', 'Available (all batches)', 'Est. cost'], add: 'Add input item', showStock: true } } };
+  F.baseQty = () => (+F.qty || 0) + (DMGST.includes(type) ? (+F.dmg || 0) : 0);
   F.refresh = () => {
     const wIn = F.rows.reduce((a, r) => { const it = I(r.item); return a + (it && WTYPES.concat(['s1']).includes(it.type) && it.unit === 'kg' ? (+r.qty || 0) : 0); }, 0);
     const cost = F.rows.reduce((a, r) => a + (r.item && +r.qty > 0 ? estCost(r.item, +r.qty, r.ib) : 0), 0);
     const loss = wIn - (+F.qty || 0) - (+F.dmg || 0);
     let h = '<div class="bom-box"><div class="bom-row"><span>Input cost (FIFO)</span><b>' + inr(cost) + '</b></div>';
-    if (st.loss) h += '<div class="bom-row"><span>Input weight / Output weight' + (type === 'CFM' ? ' (good + damaged)' : '') + '</span><b>' + num(wIn, 3) + ' kg / ' + num((+F.qty || 0) + (+F.dmg || 0), 3) + ' kg</b></div><div class="bom-row"><span>Process loss</span><b class="' + (loss < -0.0005 ? 'warn' : '') + '">' + num(loss, 3) + ' kg' + (wIn > 0 ? ' (' + num(loss / wIn * 100, 1) + '%)' : '') + (loss < -0.0005 ? ' — output exceeds input' : '') + '</b></div>';
+    if (st.loss) h += '<div class="bom-row"><span>Input weight / Output weight' + (DMGST.includes(type) ? ' (good + damaged)' : '') + '</span><b>' + num(wIn, 3) + ' kg / ' + num((+F.qty || 0) + (+F.dmg || 0), 3) + ' kg</b></div><div class="bom-row"><span>Process loss</span><b class="' + (loss < -0.0005 ? 'warn' : '') + '">' + num(loss, 3) + ' kg' + (wIn > 0 ? ' (' + num(loss / wIn * 100, 1) + '%)' : '') + (loss < -0.0005 ? ' — output exceeds input' : '') + '</b></div>';
     h += '<div class="bom-row"><span>Cost per unit of output</span><b>' + ((+F.qty > 0) ? inr(cost / (+F.qty)) : '—') + '</b></div></div>';
     const s = $('sum'); if (s) s.innerHTML = h;
     if (!EDIT && F.out && $('f-bn')) { const b = $('f-bn').querySelector('.batch-code'); if (b) b.textContent = newBatch(F.out, F.date); }   // batch month follows the entry date
@@ -572,7 +573,7 @@ function openStage(type) {
     '<div class="form-row">' + fld('Date', finp('f-date', F.date, 'date', bind('f-date', 'date'))) +
     fld('Output item', '<select class="fs" id="f-out" onchange="stageOut(this.value)">' + itemOpts(st.out, '', { stock: true }) + '</select>') + '</div>' +
     '<div class="form-row">' + fld('Output quantity (' + '<span id="f-unit">kg</span>' + ')', finp('f-qty', '', 'number', 'step="any" min="0" oninput="stageQty(this.value)"')) +
-    (type === 'CFM' ? fld('Damaged / bad-shape candy (kg) → Damaged Store', finp('f-dmg', '', 'number', 'step="any" min="0" oninput="stageDmg(this.value)"')) : '<div></div>') + '</div>' +
+    (DMGST.includes(type) ? fld(type === 'CFM' ? 'Damaged / bad-shape candy (kg)' : 'Damaged goli at pouch packing (kg)', finp('f-dmg', '', 'number', 'step="any" min="0" oninput="stageDmg(this.value)"') + '<select class="fs" id="f-dd" style="margin-top:6px" onchange="F.dmgDest=this.value"><option value="store">→ Damaged Store (reusable in Batch Mix)</option><option value="wo">→ Scrap / write-off (loss)</option></select>') : '<div></div>') + '</div>' +
     '<div id="f-bn" class="batch-box" style="display:none"></div>' +
     '<label class="fl" style="margin-top:6px">Inputs consumed — <b>Auto (FIFO)</b> or pick the exact input batch. To use two batches of one item, add the item twice.</label>' + reBox('rows') +
     (type === 'BMX' ? '<button class="btn btn-ghost btn-sm" style="margin:6px 0 0 6px" onclick="addDmgReuse()">♻ Add damaged candy reuse</button>' : '') +
@@ -600,11 +601,16 @@ async function saveStage() {
   const lines = takeAll(rows, {}); const cost = lines.reduce((a, l) => a + l.qty * l.rate, 0);
   const used = {}, batch = nb(F.out, F.date, used);
   const wIn = lines.reduce((a, l) => { const it = I(l.item); return a + (it && WTYPES.concat(['s1']).includes(it.type) && it.unit === 'kg' ? l.qty : 0); }, 0);
-  const dmgQ = F.type === 'CFM' ? (+F.dmg || 0) : 0, loss = r3(wIn - qty - dmgQ);
+  const dmgQ = DMGST.includes(F.type) ? (+F.dmg || 0) : 0, loss = r3(wIn - qty - dmgQ);
   if (st.loss && loss < -(0.01 * wIn + 0.01)) throw new Error('Output (' + num(qty + dmgQ, 3) + ' kg) is more than input (' + num(wIn, 3) + ' kg). Check quantities.');
   lines.push(mkLine('in', F.out, qty, batch, cost / qty));
-  if (dmgQ > 0) { const dg = dgOf(F.out); if (!dg) throw new Error('No Damaged-Store item is linked to this candy'); lines.push(mkLine('in', dg.id, dmgQ, nb(dg.id, F.date, used), 0)); }
-  const v = await commitVoucher({ type: F.type, date: F.date, remarks: F.remarks, meta: { out: F.out, batch, qty, wIn: r3(wIn), loss, dmg: dmgQ, cost: r2(cost) }, lines });
+  const toStore = dmgQ > 0 && F.dmgDest !== 'wo';
+  if (toStore) {   // damaged goli goes back to the Damaged Store of the loose candy it came from
+    const src = F.type === 'CFM' ? F.out : (lines.filter(l => l.d === 'out' && (I(l.item) || {}).type === 's1')[0] || {}).item;
+    const dg = src && dgOf(src); if (!dg) throw new Error('No Damaged-Store item is linked to this candy' + (F.type === 'S2P' ? ' — add the loose candy input first' : ''));
+    lines.push(mkLine('in', dg.id, dmgQ, nb(dg.id, F.date, used), 0));
+  }
+  const v = await commitVoucher({ type: F.type, date: F.date, remarks: F.remarks, meta: { out: F.out, batch, qty, wIn: r3(wIn), loss, dmg: dmgQ, dmgDest: dmgQ > 0 ? (F.dmgDest === 'wo' ? 'wo' : 'store') : '', cost: r2(cost) }, lines });
   closeModal(); toast('✅ ' + (v.edited ? 'Changes saved' : VT[F.type].n + ' saved') + ' — batch ' + batch); refreshPage(); viewVoucher(v.id);
 }
 
@@ -765,7 +771,7 @@ function prefillEdit(v) {
   const rowsOf = d => grpLines(v.lines, d).map(g => ({ item: g.item, qty: g.qty, m: true }));
   sv('f-date', v.date); F.date = v.date; F.remarks = v.remarks || '';
   if (STAGE_TYPES.includes(v.type)) {
-    F.out = m.out; F.qty = m.qty; F.dmg = m.dmg || ''; { const g = {}; v.lines.filter(l => l.d === 'out').forEach(l => { const k = l.item + '|' + l.batch; (g[k] = g[k] || { item: l.item, ib: l.batch, qty: 0, m: true }).qty = r3(g[k].qty + l.qty); }); F.rows = Object.values(g); }
+    F.out = m.out; F.qty = m.qty; F.dmg = m.dmg || ''; F.dmgDest = m.dmgDest || 'store'; sv('f-dd', F.dmgDest); { const g = {}; v.lines.filter(l => l.d === 'out').forEach(l => { const k = l.item + '|' + l.batch; (g[k] = g[k] || { item: l.item, ib: l.batch, qty: 0, m: true }).qty = r3(g[k].qty + l.qty); }); F.rows = Object.values(g); }
     sv('f-out', m.out); const it = I(m.out); $('f-unit').textContent = it ? it.unit : 'kg'; sv('f-qty', m.qty); sv('f-dmg', m.dmg || ''); sv('f-rem', v.remarks || '');
     const bn = $('f-bn'); bn.style.display = ''; bn.innerHTML = 'Batch code (kept): <span class="batch-code">' + esc(m.batch) + '</span>';
     redraw('rows'); return;
@@ -946,7 +952,7 @@ function voucherDoc(v) {
       '<div class="dtot"><div>Items <b>' + inr(m.sub) + '</b></div>' + (m.extra || []).map(e => '<div>' + esc(e.label || 'Additional cost') + ' <b>' + inr(e.amt) + '</b></div>').join('') + '<div class="g">Total <b>' + inr(m.total) + '</b></div><div style="font-size:10px">Extra costs allocated by ' + esc(m.basis || '') + '</div></div>';
   } else {
     const hd = [['Voucher', esc(v.no)], ['Date', fdate(v.date)]];
-    if (STAGE_TYPES.includes(v.type)) hd.push(['Output', esc(iname(m.out)) + ' — ' + num(m.qty, 3)], ['Batch', '<span style="font-family:monospace">' + esc(m.batch) + '</span>'], ['Input weight', m.wIn ? num(m.wIn, 3) + ' kg' : ''], ['Process loss', STG[v.type].loss ? num(m.loss, 3) + ' kg' : ''], ['Damaged candy', m.dmg ? num(m.dmg, 3) + ' kg' : ''], ['Input cost', inr(m.cost)]);
+    if (STAGE_TYPES.includes(v.type)) hd.push(['Output', esc(iname(m.out)) + ' — ' + num(m.qty, 3)], ['Batch', '<span style="font-family:monospace">' + esc(m.batch) + '</span>'], ['Input weight', m.wIn ? num(m.wIn, 3) + ' kg' : ''], ['Process loss', STG[v.type].loss ? num(m.loss, 3) + ' kg' : ''], ['Damaged candy', m.dmg ? num(m.dmg, 3) + ' kg → ' + (m.dmgDest === 'wo' ? 'scrap / write-off' : 'Damaged Store') : ''], ['Input cost', inr(m.cost)]);
     if (v.type === 'DIS') hd.push(['Issued to', esc(m.to)], ['Purpose', esc(m.purpose)]);
     if (v.type === 'RET') hd.push(['Reason', esc(m.reason)]);
     if (v.type === 'SRT') hd.push(['Distributor', esc(m.distName)], ['Against invoice', esc(m.ref)]);
