@@ -356,7 +356,7 @@ function mkLine(d, id, qty, batch, rate, extra) {
   const it = I(id) || {};
   return Object.assign({ d, item: id, name: it.name || id, code: it.code || '', unit: it.unit || '', qty: r3(qty), batch: batch || '', rate: r3(rate || 0) }, extra || {});
 }
-function estCost(id, qty) { let c = 0, rem = qty; for (const b of batches(id)) { const t = Math.min(b.qty, rem); c += t * b.rate; rem -= t; if (rem <= 1e-9) break; } return c + Math.max(rem, 0) * avgRate(id); }
+function estCost(id, qty, ib) { if (ib) { const b = batches(id).find(x => x.code === ib); if (b) return Math.min(qty, b.qty) * b.rate + Math.max(qty - b.qty, 0) * avgRate(id); } let c = 0, rem = qty; for (const b of batches(id)) { const t = Math.min(b.qty, rem); c += t * b.rate; rem -= t; if (rem <= 1e-9) break; } return c + Math.max(rem, 0) * avgRate(id); }
 /* batch running no.: 01 -> 99, then A1 -> A9, B1 ... Z9 (as in the Code Guide) */
 function seqEnc(n) { if (n <= 99) return String(n).padStart(2, '0'); const k = n - 100; if (k >= 234) throw new Error('Batch numbers for this prefix and month are exhausted (max Z9)'); return String.fromCharCode(65 + Math.floor(k / 9)) + (k % 9 + 1); }
 function seqDec(s) { if (/^\d\d$/.test(s)) return +s; if (/^[A-Z][1-9]$/.test(s)) return 100 + (s.charCodeAt(0) - 65) * 9 + (+s[1] - 1); return 0; }
@@ -494,11 +494,13 @@ const CELL = {
   txt: (k, i, r) => '<td><input class="fi" style="width:110px" value="' + esc(r.batch || '') + '" placeholder="auto" oninput="rowSet(\'' + k + '\',' + i + ',\'batch\',this.value)"></td>',
   stock: (k, i, r) => '<td class="mu" id="st-' + k + '-' + i + '">' + (r.item ? stockLabel(r.item) : '') + '</td>',
   unit: (k, i, r) => '<td class="mu">' + esc((I(r.item) || {}).unit || '') + '</td>',
-  cost: (k, i, r) => '<td class="mu" id="co-' + k + '-' + i + '">' + (r.item && +r.qty > 0 ? inr(estCost(r.item, +r.qty)) : '') + '</td>',
+  cost: (k, i, r) => '<td class="mu" id="co-' + k + '-' + i + '">' + (r.item && +r.qty > 0 ? inr(estCost(r.item, +r.qty, r.ib)) : '') + '</td>',
   alloc: (k, i) => '<td class="mu" id="al-' + k + '-' + i + '"></td>',
   eff: (k, i) => '<td id="ef-' + k + '-' + i + '" style="font-weight:600"></td>',
   batchsel: (k, i, r) => '<td><select class="fs" style="min-width:150px" onchange="rowSet(\'' + k + '\',' + i + ',\'batch\',this.value)"><option value="">— batch —</option>' +
     (r.item ? batches(r.item, true).map(b => '<option value="' + esc(b.code) + '"' + (b.code === r.batch ? ' selected' : '') + '>' + esc(b.code) + ' (' + num(b.qty, 2) + ')</option>').join('') : '') + '</select></td>',
+  ibatch: (k, i, r) => '<td><select class="fs" style="min-width:170px" onchange="rowSet(\'' + k + '\',' + i + ',\'ib\',this.value,true)"><option value="">Auto (FIFO)</option>' +
+    (r.item ? batches(r.item).map(b => '<option value="' + esc(b.code) + '"' + (b.code === r.ib ? ' selected' : '') + '>' + esc(b.code) + ' · ' + num(b.qty, 3) + ' ' + esc((I(r.item) || {}).unit || '') + '</option>').join('') : '') + '</select></td>',
   amt: (k, i) => '<td id="am-' + k + '-' + i + '" style="font-weight:600"></td>',
 };
 function RE(k) {
@@ -515,9 +517,9 @@ function rowDel(k, i) { F[k].splice(i, 1); redraw(k); }
 function rowSet(k, i, f, v, rd) {
   const r = F[k][i]; r[f] = NUMF.includes(f) ? (v === '' ? '' : parseFloat(v)) : v;
   if (f === 'qty') r.m = true;
-  if (f === 'item') { r.batch = ''; if (F.onItem) F.onItem(k, i); }
+  if (f === 'item') { r.batch = ''; r.ib = ''; if (F.onItem) F.onItem(k, i); }
   if (F.onRow) F.onRow(k, i, f);
-  if (rd || f === 'item') redraw(k); else { if (r.item) { const s = $('st-' + k + '-' + i); if (s) s.textContent = stockLabel(r.item); const c = $('co-' + k + '-' + i); if (c) c.textContent = +r.qty > 0 ? inr(estCost(r.item, +r.qty)) : ''; } if (F.refresh) F.refresh(); }
+  if (rd || f === 'item') redraw(k); else { if (r.item) { const s = $('st-' + k + '-' + i); if (s) s.textContent = stockLabel(r.item); const c = $('co-' + k + '-' + i); if (c) c.textContent = +r.qty > 0 ? inr(estCost(r.item, +r.qty, r.ib)) : ''; } if (F.refresh) F.refresh(); }
 }
 const hdr = (title, sub) => '<div class="modal-title">' + title + (sub ? '<div style="font-size:11px;color:var(--mu);font-weight:400;margin-top:3px">' + sub + '</div>' : '') + '</div>';
 const actions = (label, fn) => '<div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-success btn-save" onclick="once(this,' + fn + ')">' + label + '</button></div>';
@@ -526,9 +528,14 @@ const finp = (id, v, type, extra) => '<input class="fi" id="' + id + '" type="' 
 const bind = (id, key, num_) => 'oninput="F.' + key + '=' + (num_ ? 'parseFloat(this.value)||0' : 'this.value') + ';F.refresh&&F.refresh()"';
 function needRows(rows, msg) { const r = rows.filter(x => x.item && +x.qty > 0); if (!r.length) throw new Error(msg || 'Add at least one item with quantity'); return r; }
 function takeAll(rows, taken) {
-  const out = [], short = [];
-  for (const r of rows) { const a = allocOut(r.item, +r.qty, taken); out.push(...a.lines); if (a.short > 0) short.push(iname(r.item) + ' short by ' + num(a.short, 3)); }
-  if (short.length) throw new Error('Insufficient stock — ' + short.join('; ')); return out;
+  const res = rows.map(() => null), short = [];
+  rows.forEach((r, i) => {   // manually chosen batches first, so FIFO rows cannot grab the stock reserved for them
+    if (!r.ib) return; const b = batches(r.item).find(x => x.code === r.ib), key = r.item + '|' + r.ib, free = b ? b.qty - (taken[key] || 0) : 0, q = +r.qty;
+    if (!b || q > free + 1e-9) { short.push(iname(r.item) + ' / batch ' + r.ib + ': only ' + num(Math.max(free, 0), 3) + ' available, ' + num(q, 3) + ' needed'); return; }
+    taken[key] = (taken[key] || 0) + q; res[i] = [mkLine('out', r.item, q, b.code, b.rate)];
+  });
+  rows.forEach((r, i) => { if (r.ib) return; const a = allocOut(r.item, +r.qty, taken); res[i] = a.lines; if (a.short > 0) short.push(iname(r.item) + ' short by ' + num(a.short, 3)); });
+  if (short.length) throw new Error('Insufficient stock — ' + short.join('; ')); return [].concat(...res);
 }
 function afterSave(v, msg) { closeModal(); toast('✅ ' + (v.edited ? 'Changes saved' : msg) + ' — ' + v.no); refreshPage(); }
 
@@ -548,11 +555,11 @@ function bomRows(outId, qty) {
 }
 function openStage(type) {
   const st = STG[type];
-  F = { kind: 'stage', type, date: today(), out: '', qty: '', dmg: '', rows: [], remarks: '', _o: { rows: { types: st.inT, cols: ['item', 'qty', 'stock', 'cost'], head: ['Input item', 'Qty', 'Available', 'Est. cost'], add: 'Add input item', showStock: true } } };
+  F = { kind: 'stage', type, date: today(), out: '', qty: '', dmg: '', rows: [], remarks: '', _o: { rows: { types: st.inT, cols: ['item', 'ibatch', 'qty', 'stock', 'cost'], head: ['Input item', 'Input batch', 'Qty', 'Available (all batches)', 'Est. cost'], add: 'Add input item', showStock: true } } };
   F.baseQty = () => (+F.qty || 0) + (type === 'CFM' ? (+F.dmg || 0) : 0);
   F.refresh = () => {
     const wIn = F.rows.reduce((a, r) => { const it = I(r.item); return a + (it && WTYPES.concat(['s1']).includes(it.type) && it.unit === 'kg' ? (+r.qty || 0) : 0); }, 0);
-    const cost = F.rows.reduce((a, r) => a + (r.item && +r.qty > 0 ? estCost(r.item, +r.qty) : 0), 0);
+    const cost = F.rows.reduce((a, r) => a + (r.item && +r.qty > 0 ? estCost(r.item, +r.qty, r.ib) : 0), 0);
     const loss = wIn - (+F.qty || 0) - (+F.dmg || 0);
     let h = '<div class="bom-box"><div class="bom-row"><span>Input cost (FIFO)</span><b>' + inr(cost) + '</b></div>';
     if (st.loss) h += '<div class="bom-row"><span>Input weight / Output weight' + (type === 'CFM' ? ' (good + damaged)' : '') + '</span><b>' + num(wIn, 3) + ' kg / ' + num((+F.qty || 0) + (+F.dmg || 0), 3) + ' kg</b></div><div class="bom-row"><span>Process loss</span><b class="' + (loss < -0.0005 ? 'warn' : '') + '">' + num(loss, 3) + ' kg' + (wIn > 0 ? ' (' + num(loss / wIn * 100, 1) + '%)' : '') + (loss < -0.0005 ? ' — output exceeds input' : '') + '</b></div>';
@@ -566,7 +573,7 @@ function openStage(type) {
     '<div class="form-row">' + fld('Output quantity (' + '<span id="f-unit">kg</span>' + ')', finp('f-qty', '', 'number', 'step="any" min="0" oninput="stageQty(this.value)"')) +
     (type === 'CFM' ? fld('Damaged / bad-shape candy (kg) → Damaged Store', finp('f-dmg', '', 'number', 'step="any" min="0" oninput="stageDmg(this.value)"')) : '<div></div>') + '</div>' +
     '<div id="f-bn" class="batch-box" style="display:none"></div>' +
-    '<label class="fl" style="margin-top:6px">Inputs consumed (FIFO from stock — editable)</label>' + reBox('rows') +
+    '<label class="fl" style="margin-top:6px">Inputs consumed — <b>Auto (FIFO)</b> or pick the exact input batch. To use two batches of one item, add the item twice.</label>' + reBox('rows') +
     (type === 'BMX' ? '<button class="btn btn-ghost btn-sm" style="margin:6px 0 0 6px" onclick="addDmgReuse()">♻ Add damaged candy reuse</button>' : '') +
     '<div id="sum" style="margin-top:10px"></div>' + fld('Remarks', '<input class="fi" id="f-rem" ' + bind('f-rem', 'remarks') + '>') +
     actions('Save ' + VT[type].n, 'saveStage'), 'modal-lg');
@@ -757,7 +764,7 @@ function prefillEdit(v) {
   const rowsOf = d => grpLines(v.lines, d).map(g => ({ item: g.item, qty: g.qty, m: true }));
   sv('f-date', v.date); F.date = v.date; F.remarks = v.remarks || '';
   if (STAGE_TYPES.includes(v.type)) {
-    F.out = m.out; F.qty = m.qty; F.dmg = m.dmg || ''; F.rows = rowsOf('out');
+    F.out = m.out; F.qty = m.qty; F.dmg = m.dmg || ''; { const g = {}; v.lines.filter(l => l.d === 'out').forEach(l => { const k = l.item + '|' + l.batch; (g[k] = g[k] || { item: l.item, ib: l.batch, qty: 0, m: true }).qty = r3(g[k].qty + l.qty); }); F.rows = Object.values(g); }
     sv('f-out', m.out); const it = I(m.out); $('f-unit').textContent = it ? it.unit : 'kg'; sv('f-qty', m.qty); sv('f-dmg', m.dmg || ''); sv('f-rem', v.remarks || '');
     const bn = $('f-bn'); bn.style.display = ''; bn.innerHTML = 'Batch code (kept): <span class="batch-code">' + esc(m.batch) + '</span>';
     redraw('rows'); return;
