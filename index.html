@@ -384,7 +384,7 @@ const STAGE_TYPES = ['PPR', 'BMX', 'CFM', 'S2P', 'FGP', 'WSP'];
 /* batch code for a new line; while editing, the voucher keeps its existing batch code (same item & month) */
 function nb(item, date, used) {
   used = used || {};
-  if (EDIT) { const mm = mmyy(date), l = EDIT.lines.find(x => x.d === 'in' && x.item === item && (x.batch || '').endsWith(mm) && !used['@' + x.batch]); if (l) { used['@' + l.batch] = 1; return l.batch; } }
+  if (EDIT) { const l = EDIT.lines.find(x => x.d === 'in' && x.item === item && !used['@' + x.batch]); if (l) { used['@' + l.batch] = 1; return l.batch; } }
   return newBatch(item, date, used);
 }
 /* ---------- duplicate-entry guard ---------- */
@@ -565,6 +565,7 @@ function openStage(type) {
     if (st.loss) h += '<div class="bom-row"><span>Input weight / Output weight' + (type === 'CFM' ? ' (good + damaged)' : '') + '</span><b>' + num(wIn, 3) + ' kg / ' + num((+F.qty || 0) + (+F.dmg || 0), 3) + ' kg</b></div><div class="bom-row"><span>Process loss</span><b class="' + (loss < -0.0005 ? 'warn' : '') + '">' + num(loss, 3) + ' kg' + (wIn > 0 ? ' (' + num(loss / wIn * 100, 1) + '%)' : '') + (loss < -0.0005 ? ' — output exceeds input' : '') + '</b></div>';
     h += '<div class="bom-row"><span>Cost per unit of output</span><b>' + ((+F.qty > 0) ? inr(cost / (+F.qty)) : '—') + '</b></div></div>';
     const s = $('sum'); if (s) s.innerHTML = h;
+    if (!EDIT && F.out && $('f-bn')) { const b = $('f-bn').querySelector('.batch-code'); if (b) b.textContent = newBatch(F.out, F.date); }   // batch month follows the entry date
   };
   F.onRow = (k, i, f) => { };
   openModal(hdr(VT[type].ic + ' ' + VT[type].n, st.hint) +
